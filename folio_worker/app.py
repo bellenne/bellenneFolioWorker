@@ -384,6 +384,13 @@ async def lifespan(_app: FastAPI):
         con.execute("""CREATE TABLE IF NOT EXISTS placement_binding (
             job_id TEXT PRIMARY KEY, operation_id TEXT NOT NULL,
             layout_version TEXT NOT NULL, source_sha256 TEXT NOT NULL)""")
+        # Привязка идёт к операции, а не к макету: один макет можно размещать разными операциями
+        # (повторная печать, другая картина заказа, другой заказ MES). Старые привязки переносятся.
+        con.execute("""CREATE TABLE IF NOT EXISTS placement_operation (
+            operation_id TEXT PRIMARY KEY, job_id TEXT NOT NULL,
+            layout_version TEXT NOT NULL, source_sha256 TEXT NOT NULL)""")
+        con.execute("INSERT OR IGNORE INTO placement_operation SELECT operation_id,job_id,layout_version,source_sha256 "
+                    "FROM placement_binding")
     installation_id()
     STOP.clear()
     log_event("worker starting", provider=PROVIDER, model=AITUNNEL_MODEL if PROVIDER == "aitunnel" else None,
@@ -711,14 +718,14 @@ def placement_action(action: dict) -> tuple[sqlite3.Row, list[dict], list[int]]:
     if any(not isinstance(name, str) for name in names) or len({name.casefold() for name in names}) != len(names):
         raise ValueError("Повторяющиеся имена файлов MES")
     with connection() as con:
-        bound = con.execute("SELECT * FROM placement_binding WHERE job_id=?", (job_id,)).fetchone()
-        if bound and (bound["operation_id"] != operation_id
+        bound = con.execute("SELECT * FROM placement_operation WHERE operation_id=?", (operation_id,)).fetchone()
+        if bound and (bound["job_id"] != job_id
                       or bound["layout_version"] != action["layout_version"]
                       or bound["source_sha256"] != (row["print_sha256"] or "")):
-            raise ValueError("Другая операция или версия уже закреплена за макетом")
+            raise ValueError("Операция размещения уже выполнялась с другим макетом или версией")
         if not bound:
-            con.execute("INSERT INTO placement_binding VALUES(?,?,?,?)",
-                        (job_id, operation_id, action["layout_version"], row["print_sha256"] or ""))
+            con.execute("INSERT INTO placement_operation VALUES(?,?,?,?)",
+                        (operation_id, job_id, action["layout_version"], row["print_sha256"] or ""))
     return row, files, pending
 
 

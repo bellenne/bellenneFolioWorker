@@ -191,9 +191,26 @@ class PlacementTest(unittest.TestCase):
         with self.module.connection() as con:
             con.execute("DELETE FROM placement_reports")
         stale = {**action, "layout_version": "another-preview"}
-        with self.assertRaisesRegex(ValueError, "Другая операция или версия"):
+        with self.assertRaisesRegex(ValueError, "с другим макетом или версией"):
             self.module.process_placement(stale)
         foreign = {**action, "worker_instance_id": str(uuid.uuid4())}
         with self.assertRaisesRegex(ValueError, "другому воркеру"):
             self.module.process_placement(foreign)
         self.assertEqual(self.module.file_digest(target), original)
+
+    def test_same_layout_can_be_placed_by_another_operation(self):
+        """Повторная печать / другая картина заказа: новая операция с тем же макетом не блокируется."""
+        first = self.action(files=[{"serial": 1, "instance_code": "copy-1",
+                                    "layout_key": "art-1", "filename": "art-1.jpg"}])
+        with self.claim(first):
+            self.module.process_placement(first)
+        second = {**self.action(files=[{"serial": 1, "instance_code": "copy-9",
+                                        "layout_key": "art-9", "filename": "art-9.jpg"}]),
+                  "layout_version": "job-1-mes-77"}
+        with self.claim(second):
+            self.module.process_placement(second)
+        self.assertTrue((self.prints / "art-1.jpg").is_file())
+        self.assertTrue((self.prints / "art-9.jpg").is_file())
+        with self.module.connection() as con:
+            reports = [json.loads(r[0]) for r in con.execute("SELECT payload FROM placement_reports")]
+        self.assertEqual(sorted(r["files"][0]["status"] for r in reports), ["completed", "completed"])
